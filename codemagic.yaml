@@ -1,0 +1,101 @@
+# ============================================================
+#  codemagic.io  -  Build SpotifyPremium.dylib (+ ep vao IPA)
+#  Dat file nay o GOC repo (ngang hang voi README.md)
+#  KHONG dat trong .github/  va KHONG doi ten
+# ============================================================
+
+workflows:
+  build-spotify-premium:
+    name: Build SpotifyPremium.dylib
+    instance_type: mac_mini_m2          # neu Codemagic bao khong co may nay -> doi thanh mac_mini_m1
+    max_build_duration: 30
+
+    environment:
+      xcode: latest
+      vars:
+        IPA_URL: ""                     # dan link .ipa da decrypt vao day neu muon ra luon IPA da ghep
+        TWEAK_MIN_IOS: "14.0"
+
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+        - pattern: master
+          include: true
+          source: true
+
+    scripts:
+      - name: Giai nen source trong repo
+        script: |
+          set -e
+          mkdir -p _src
+          FOUND=0
+          for z in $(find . -maxdepth 4 -name '*.zip' -not -path './.git/*'); do
+            echo "== Giai nen: $z"
+            unzip -o -q "$z" -d _src || true
+            FOUND=1
+          done
+          if [ "$FOUND" = "0" ]; then
+            echo "Khong thay file .zip nao - se tim thang file .m"
+          fi
+          echo "--- Cay thu muc sau khi giai nen ---"
+          find _src -maxdepth 3 2>/dev/null | head -60 || true
+
+      - name: Tim source tweak
+        script: |
+          set -e
+          SRC=$(find . -name 'SpotifyPremium.m' -not -path './.git/*' | head -n 1)
+          if [ -z "$SRC" ]; then
+            echo "KHONG tim thay SpotifyPremium.m -> can up spotify-premium-tweak.zip len repo"
+            exit 1
+          fi
+          echo "SRC=$SRC" >> $CM_ENV
+          echo "Tim thay source: $SRC"
+
+      - name: Build dylib arm64
+        script: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "SDK: $SDK"
+          mkdir -p out
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=$TWEAK_MIN_IOS \
+            -dynamiclib \
+            -fobjc-arc \
+            -O2 \
+            -framework Foundation \
+            -framework UIKit \
+            -framework CoreFoundation \
+            -install_name @executable_path/Frameworks/SpotifyPremium.dylib \
+            -o out/SpotifyPremium.dylib \
+            "$SRC"
+          file out/SpotifyPremium.dylib
+          lipo -info out/SpotifyPremium.dylib
+          ls -la out/
+
+      - name: Ep dylib vao IPA (chi khi co IPA_URL)
+        script: |
+          set -e
+          if [ -z "$IPA_URL" ]; then
+            echo "IPA_URL dang trong -> bo qua buoc ep IPA, chi lay file dylib"
+            exit 0
+          fi
+          P=$(find . -name 'patch_ipa.py' -not -path './.git/*' | head -n 1)
+          if [ -z "$P" ]; then
+            echo "Khong thay patch_ipa.py (nam trong patch-kit cua spotify-premium-tweak.zip)"
+            exit 1
+          fi
+          mkdir -p kit
+          curl -fL --retry 3 -o kit/in.ipa "$IPA_URL"
+          ls -la kit/in.ipa
+          python3 "$P" kit/in.ipa out/SpotifyPremium.dylib -o kit/Spotify_premium.ipa
+          ls -la kit/Spotify_premium.ipa
+
+    artifacts:
+      - out/SpotifyPremium.dylib
+      - kit/*.ipa
